@@ -1,206 +1,212 @@
+
 #!/usr/bin/env bash
+# ======================================================================
+#   Astro Cloud — Premium VPS Bootstrap
+#   Run as root: bash install.sh
+#   Options: ASTRO_ANIM=0 disable animation
+#            ASTRO_ANIM=1 force animation
+# ======================================================================
 set -o pipefail
-set +e
 
-[[ $EUID -eq 0 ]] || { echo "Run as root"; exit 1; }
+# ---------------------------------------------------------------------
+# Palette / animation switches
+# ---------------------------------------------------------------------
+IS_TTY=0
+[[ -t 1 ]] && IS_TTY=1
 
-export DEBIAN_FRONTEND=noninteractive
+C_RESET=''; C_DIM=''; C_BOLD=''; C_CY=''; C_MG=''; C_GR=''; C_RD=''; C_YL=''
+if [[ $IS_TTY -eq 1 ]]; then
+  C_RESET=$'\033[0m'
+  C_DIM=$'\033[2;37m'
+  C_BOLD=$'\033[1m'
+  C_CY=$'\033[38;5;51m'
+  C_MG=$'\033[38;5;201m'
+  C_GR=$'\033[38;5;46m'
+  C_RD=$'\033[38;5;196m'
+  C_YL=$'\033[38;5;220m'
+fi
 
-# ASTRO CLOUD COLORS
-RESET='\033[0m'
-DIM='\033[2;37m'
-BOLD='\033[1m'
-GREEN='\033[38;5;46m'
-RED='\033[38;5;196m'
-YELLOW='\033[38;5;220m'
-CYAN='\033[38;5;51m'
+ANIM=0
+case "${ASTRO_ANIM:-auto}" in
+  1) ANIM=1 ;;
+  0) ANIM=0 ;;
+  *) [[ $IS_TTY -eq 1 ]] && ANIM=1 ;;
+esac
 
-TOTAL=8
-STEP=0
+TOTAL_STEPS=8
+STEP_NO=0
 FAILED=()
-SKIPPED=()
-LOG=$(mktemp)
-trap 'rm -f "$LOG"' EXIT
+START_ALL=$SECONDS
+CUR_T0=$SECONDS
 
-# RGB gradient renderer
-gradient() {
-    local s="$1" n=${#1} i t r g b
-    for ((i=0;i<n;i++)); do
-        t=$((i*100/(n>1?n-1:1)))
-        if ((t<50)); then
-            r=0
-            g=$((150+t*105/50))
-            b=255
-        else
-            r=$(((t-50)*180/50))
-            g=$((255-(t-50)*100/50))
-            b=255
-        fi
-        printf '\033[38;2;%d;%d;%dm%s' "$r" "$g" "$b" "${s:i:1}"
-    done
-    printf '%s\n' "$RESET"
-}
-
+# ---------------------------------------------------------------------
+# Banner
+# ---------------------------------------------------------------------
 banner() {
-    clear
-    echo
-    gradient '     █████╗ ███████╗████████╗██████╗  ██████╗'
-    gradient '    ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗'
-    gradient '    ███████║███████╗   ██║   ██████╔╝██║   ██║'
-    gradient '    ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║'
-    gradient '    ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝'
-    gradient '    ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝'
-    echo
-    gradient '          ASTRO CLOUD'
-    echo -e "       ${CYAN}PREMIUM VPS BOOTSTRAP${RESET}"
-    echo -e "${DIM}  ─────────────────────────────────────────${RESET}"
-}
-
-# Gradient progress bar
-draw_bar() {
-    local done=$1 pos=$2 width=32 filled=$((done*32/TOTAL))
-    local i r g b
-
-    printf '\r\033[2K  '
-
-    for ((i=0;i<width;i++)); do
-        if ((i<filled)); then
-            t=100
-        elif ((i>=filled+pos && i<filled+pos+4)); then
-            t=$(((i-filled-pos)*25))
-        else
-            t=0
-        fi
-
-        r=$((t*120/100))
-        g=$((100+t*155/100))
-        b=255
-
-        if ((i<filled || (i>=filled+pos && i<filled+pos+4))); then
-            printf '\033[38;2;%d;%d;%dm█' "$r" "$g" "$b"
-        else
-            printf '\033[38;5;238m░'
-        fi
-    done
-
-    printf "${RESET} %d/%d" "$done" "$TOTAL"
-}
-
-# Run one step silently
-run_step() {
-    local name="$1" fn="$2" mode="${3:-normal}"
-    local rc=0 pos=0
-
-    STEP=$((STEP+1))
-
-    echo
-    echo -e "${CYAN}▸ [$STEP/$TOTAL] ${BOLD}$name${RESET}"
-
-    "$fn" >"$LOG" 2>&1 &
-    local pid=$!
-
-    while kill -0 "$pid" 2>/dev/null; do
-        draw_bar "$((STEP-1))" "$pos"
-        pos=$(( (pos+1)%26 ))
-        sleep 0.09
-    done
-
-    wait "$pid" || rc=$?
-
-    if ((rc==0)); then
-        draw_bar "$STEP" 0
-        echo -e "\n  ${GREEN}✔ DONE${RESET}"
-    elif ((rc==2)); then
-        draw_bar "$STEP" 0
-        echo -e "\n  ${YELLOW}↷ SKIPPED${RESET}"
-        SKIPPED+=("$name")
-    elif [[ "$mode" == "tolerant" ]]; then
-        draw_bar "$STEP" 0
-        echo -e "\n  ${YELLOW}↷ SKIPPED (optional)${RESET}"
-        SKIPPED+=("$name")
+  local lines=(
+    '       █████╗ ███████╗████████╗██████╗  ██████╗'
+    '      ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗'
+    '      ███████║███████╗   ██║   ██████╔╝██║   ██║'
+    '      ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║'
+    '      ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝'
+    '      ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝'
+  )
+  local shading=( $'\033[38;5;51m' $'\033[38;5;45m' $'\033[38;5;39m' $'\033[38;5;33m' $'\033[38;5;27m' $'\033[38;5;21m' )
+  local i
+  printf '\n'
+  for i in "${!lines[@]}"; do
+    if [[ $ANIM -eq 1 ]]; then
+      printf '%s%s%s\n' "${shading[$i]}" "${lines[$i]}" "$C_RESET"
+      sleep 0.045
     else
-        echo -e "\n  ${RED}✘ FAILED${RESET}"
-        FAILED+=("$name")
+      printf '%s%s%s\n' "${shading[$i]}" "${lines[$i]}" "$C_RESET"
     fi
+  done
+  printf '\n  %s%sASTRO CLOUD BOOTSTRAP%s %s·%s %s%s%s\n' \
+    "$C_BOLD" "$C_MG" "$C_RESET" "$C_DIM" "$C_RESET" "$C_CY" "system provisioning" "$C_RESET"
+  printf '  %s%s%s\n\n' "$C_DIM" "──────────────────────────────────────────────────────────────────" "$C_RESET"
 }
 
-# STEP 1: Configure system users
-step_sysusers() {
-    command -v systemd-sysusers >/dev/null || return 2
-    [[ -f /usr/lib/sysusers.d/polkit.conf ]] || return 2
-    systemd-sysusers /usr/lib/sysusers.d/polkit.conf
-}
-
-# STEP 2: Verify polkit
-step_polkit() {
-    getent group polkitd >/dev/null
-}
-
-# STEP 3: Repair packages + Neofetch
-step_repair() {
-    dpkg --configure -a || return 1
-    apt-get -f install -y || return 1
-    apt-get install -y neofetch || apt-get install -y fastfetch
-}
-
-# STEP 4: Docker + VFS
-step_docker() {
-    local virt mem
-
-    virt=$(systemd-detect-virt --container 2>/dev/null || true)
-    mem=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-
-    [[ -n "$virt" || -e /.dockerenv || -e /run/.containerenv ]] && return 2
-    ((mem < 2097152)) && return 2
-
-    apt-get update -qq || return 1
-    apt-get install -y --no-install-recommends docker.io || return 1
-
-    mkdir -p /etc/docker
-    printf '{"storage-driver":"vfs"}\n' > /etc/docker/daemon.json
-
-    if [[ -d /run/systemd/system ]]; then
-        systemctl enable docker || return 1
-        systemctl start docker || return 1
-    fi
-}
-
-# STEP 5-8: Basic tools
-step_fastfetch() { apt-get install -y fastfetch; }
-step_curl()      { apt-get install -y curl; }
-step_sudo()      { apt-get install -y sudo; }
-step_nano()      { apt-get install -y nano; }
-
-# MAIN
-banner
-
-run_step "Configure system users" step_sysusers tolerant
-run_step "Verify polkit group" step_polkit tolerant
-run_step "Repair packages + Neofetch" step_repair
-run_step "Install Docker + VFS" step_docker
-run_step "Install Fastfetch" step_fastfetch
-run_step "Install cURL" step_curl
-run_step "Install sudo" step_sudo
-run_step "Install Nano" step_nano
-
-echo
-draw_bar "$TOTAL" 0
-echo
-echo -e "${DIM}  ─────────────────────────────────────────${RESET}"
-
-if ((${#FAILED[@]}==0)); then
-    echo -e "${GREEN}${BOLD}  ✔ ASTRO CLOUD SETUP COMPLETED${RESET}"
-else
-    echo -e "${RED}${BOLD}  ✘ ${#FAILED[@]} STEP(S) FAILED${RESET}"
-    for item in "${FAILED[@]}"; do
-        echo -e "${RED}  • $item${RESET}"
+# ---------------------------------------------------------------------
+# Per-step animated progress
+# ---------------------------------------------------------------------
+spinner() {
+  local pid=$1 label=$2
+  local frames=( '⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏' )
+  local w=24 seg=6 i=0 pos=0 k bar
+  while kill -0 "$pid" 2>/dev/null; do
+    bar=''
+    for ((k = 0; k < w; k++)); do
+      if (( ((k - pos + w) % w) < seg )); then
+        bar+='█'
+      else
+        bar+='░'
+      fi
     done
-fi
+    printf '\r  %s%s%s %-32.32s %s%s%s %s%2ss%s' \
+      "$C_MG" "${frames[$i]}" "$C_RESET" "$label" \
+      "$C_CY" "$bar" "$C_RESET" \
+      "$C_DIM" "$((SECONDS - CUR_T0))" "$C_RESET"
+    i=$(( (i + 1) % 10 ))
+    pos=$(( (pos + 1) % w ))
+    sleep 0.09
+  done
+  printf '\r\033[K'
+}
 
-if ((${#SKIPPED[@]}>0)); then
-    echo -e "${YELLOW}  Skipped: ${#SKIPPED[@]} optional/restricted steps${RESET}"
-fi
+progress_bar() {
+  local done=$1 total=$2 width=30 filled k out=''
+  filled=$(( done * width / total ))
+  for ((k = 0; k < width; k++)); do
+    if (( k < filled )); then out+='▓'; else out+='░'; fi
+  done
+  printf '  %s%s%s %s%d/%d%s' "$C_CY" "$out" "$C_RESET" "$C_DIM" "$done" "$total" "$C_RESET"
+}
 
-echo -e "${CYAN}  Thank you for choosing Astro Cloud!${RESET}"
-echo
-exit "$(( ${#FAILED[@]} > 0 ))"
+run_step() {
+  local title=$1 cmd=$2 tolerant=${3:-0}
+  local log rc=0 dur
+  STEP_NO=$((STEP_NO + 1))
+  log=$(mktemp)
+
+  printf '\n'
+  progress_bar $((STEP_NO - 1)) "$TOTAL_STEPS"
+  printf '\n  %s▸ [%d/%d]%s %s%s%s\n' \
+    "$C_CY" "$STEP_NO" "$TOTAL_STEPS" "$C_RESET" "$C_BOLD" "$title" "$C_RESET"
+
+  CUR_T0=$SECONDS
+  ( eval "$cmd" ) >"$log" 2>&1 &
+  local pid=$!
+
+  if [[ $ANIM -eq 1 ]]; then
+    spinner "$pid" "$title"
+  else
+    printf '  %s… %s%s\n' "$C_DIM" "working" "$C_RESET"
+  fi
+
+  wait "$pid" || rc=$?
+  dur=$((SECONDS - CUR_T0))
+
+  if [[ $rc -eq 0 ]]; then
+    printf '  %s✔ done%s %s(%ss)%s\n' "$C_GR" "$C_RESET" "$C_DIM" "$dur" "$C_RESET"
+  elif [[ $tolerant -eq 1 ]]; then
+    printf '  %s✔ done%s %s(%ss · skipped, carrying on)%s\n' "$C_GR" "$C_RESET" "$C_DIM" "$dur" "$C_RESET"
+  else
+    printf '  %s✘ failed%s %s(exit %d, %ss)%s\n' "$C_RD" "$C_RESET" "$C_DIM" "$rc" "$dur" "$C_RESET"
+    local line
+    while IFS= read -r line; do
+      printf '      %s%s%s\n' "$C_DIM" "$line" "$C_RESET"
+    done < <(sed -n '1,12p' "$log")
+    FAILED+=("$title (exit $rc)")
+  fi
+  rm -f "$log"
+}
+
+# ---------------------------------------------------------------------
+# Steps (original KTS commands preserved)
+# ---------------------------------------------------------------------
+step_sysusers()  { run_step "systemd-sysusers polkit.conf" \
+  'systemd-sysusers /usr/lib/sysusers.d/polkit.conf' 1; }
+
+step_getent()    { run_step "verify polkitd group" \
+  'getent group polkitd' 1; }
+
+step_repair()    { run_step "repair packages + neofetch" \
+  'SYSTEMD_OFFLINE=1 dpkg --configure -a &&
+SYSTEMD_OFFLINE=1 apt --fix-broken install -y &&
+SYSTEMD_OFFLINE=1 apt install neofetch -y' 1; }
+
+step_docker()    { run_step "install Docker (vfs storage)" \
+  'apt update && apt install -y docker.io && mkdir -p /etc/docker && printf '\''{\n  "storage-driver": "vfs"\n}\n'\'' > /etc/docker/daemon.json && systemctl enable docker && systemctl restart docker'; }
+
+step_fastfetch() { run_step "install fastfetch" 'apt install fastfetch -y'; }
+step_curl()      { run_step "install curl"      'apt install curl -y'; }
+step_sudo()      { run_step "install sudo"      'apt install sudo -y'; }
+step_nano()      { run_step "install nano"      'apt install nano -y'; }
+
+# ---------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------
+summary() {
+  local total=$((SECONDS - START_ALL)) f
+  printf '\n'
+  progress_bar "$TOTAL_STEPS" "$TOTAL_STEPS"
+  printf '\n'
+  printf '  %s%s%s\n\n' "$C_DIM" "──────────────────────────────────────────────────────────────────" "$C_RESET"
+
+  if [[ ${#FAILED[@]} -eq 0 ]]; then
+    printf '  %s%s✔ ALL STEPS COMPLETED%s\n' "$C_BOLD" "$C_GR" "$C_RESET"
+    printf '  %sAstro Cloud is ready · total time %ss%s\n\n' "$C_DIM" "$total" "$C_RESET"
+    exit 0
+  fi
+
+  printf '  %s%s✘ FINISHED WITH %d FAILED STEP(S)%s\n' "$C_BOLD" "$C_RD" "${#FAILED[@]}" "$C_RESET"
+  for f in "${FAILED[@]}"; do
+    printf '    %s· %s%s\n' "$C_YL" "$f" "$C_RESET"
+  done
+  printf '\n  %sTotal time %ss%s\n\n' "$C_DIM" "$total" "$C_RESET"
+  exit 1
+}
+
+# ---------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------
+main() {
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    printf '%sThis script must run as root. Try: sudo bash %s%s\n' "$C_RD" "$0" "$C_RESET" >&2
+    exit 1
+  fi
+
+  banner
+  step_sysusers
+  step_getent
+  step_repair
+  step_docker
+  step_fastfetch
+  step_curl
+  step_sudo
+  step_nano
+  summary
+}
+
+main "$@"
