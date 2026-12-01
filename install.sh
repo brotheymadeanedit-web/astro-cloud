@@ -1,56 +1,59 @@
-
 #!/bin/bash
-clear
 
-PURPLE='\033[38;5;135m'
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-NC='\033[0m'
-
+set -u
 [ "$EUID" -eq 0 ] || { echo "Run as root"; exit 1; }
 
-echo -e "${PURPLE}"
-echo "   █████╗ ███████╗████████╗██████╗  ██████╗"
-echo "  ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗"
-echo "  ███████║███████╗   ██║   ██████╔╝██║   ██║"
-echo "  ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║"
-echo "  ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝"
-echo "  ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝"
-echo -e "${NC}"
-echo "          ASTRO CLOUD INSTALLER"
-echo "------------------------------------"
+clear
+P='\033[38;5;135m'
+G='\033[32m'
+R='\033[31m'
+N='\033[0m'
 
-tasks=(
-"systemd-sysusers /usr/lib/sysusers.d/polkit.conf"
-"getent group polkitd"
-"apt --fix-broken install -y"
-"apt install docker.io -y"
-"apt install fastfetch -y"
-"apt install curl -y"
-"apt install sudo -y"
-"apt install nano -y"
-)
+echo -e "${P}"
+echo "    █████╗ ███████╗████████╗██████╗  ██████╗"
+echo "   ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗"
+echo "   ███████║███████╗   ██║   ██████╔╝██║   ██║"
+echo "   ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║"
+echo "   ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝"
+echo "   ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝"
+echo -e "${N}"
+echo "           ASTRO CLOUD INSTALLER"
+echo "-------------------------------------------"
 
-names=(
-"Configure system users"
-"Verify polkit group"
-"Repair Ubuntu packages"
-"Install Docker"
-"Install Fastfetch"
-"Install cURL"
-"Install sudo"
-"Install Nano"
-)
+FAILED=0
+TOTAL=6
+CURRENT=0
 
-for i in "${!tasks[@]}"; do
-    echo -ne "${PURPLE}[$((i+1))/8] ${names[i]}... ${NC}"
-
-    if bash -c "${tasks[i]}" >/dev/null 2>&1; then
-        echo -e "${GREEN}DONE${NC}"
+run() {
+    CURRENT=$((CURRENT+1))
+    echo -ne "${P}[$CURRENT/$TOTAL] $1... ${N}"
+    shift
+    if "$@" >/dev/null 2>&1; then
+        echo -e "${G}DONE${N}"
     else
-        echo -e "${RED}FAILED${NC}"
+        echo -e "${R}FAILED${N}"
+        FAILED=$((FAILED+1))
     fi
-done
+}
 
-echo "------------------------------------"
-echo -e "${GREEN}ASTRO CLOUD SETUP COMPLETE${NC}"
+export DEBIAN_FRONTEND=noninteractive
+
+run "Update package lists" apt-get update -qq
+run "Install Docker" apt-get install -y docker.io
+run "Install cURL" apt-get install -y curl
+run "Install sudo" apt-get install -y sudo
+run "Install Nano" apt-get install -y nano
+run "Install Fastfetch" apt-get install -y fastfetch
+
+mkdir -p /etc/docker
+printf '{\n  "storage-driver": "vfs"\n}\n' > /etc/docker/daemon.json
+
+echo "-------------------------------------------"
+
+if [ "$FAILED" -eq 0 ]; then
+    echo -e "${G}ASTRO CLOUD SETUP COMPLETED!${N}"
+else
+    echo -e "${R}$FAILED TASK(S) FAILED${N}"
+fi
+
+echo "Thank you for using Astro Cloud!"
