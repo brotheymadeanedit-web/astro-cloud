@@ -1,70 +1,128 @@
-
 #!/bin/bash
 
 set -u
 [ "$EUID" -eq 0 ] || { echo "Run as root"; exit 1; }
 
 clear
-
-B='\033[38;5;39m'
+B='\033[38;5;33m'
 C='\033[38;5;51m'
-G='\033[32m'
-R='\033[31m'
+G='\033[38;5;46m'
+R='\033[38;5;196m'
+Y='\033[38;5;220m'
 N='\033[0m'
 
-echo -e "${B}"
-echo "     █████╗ ███████╗████████╗██████╗  ██████╗"
-echo "    ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗"
-echo "    ███████║███████╗   ██║   ██████╔╝██║   ██║"
-echo "    ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║"
-echo "    ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝"
-echo "    ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝"
-echo -e "${N}"
-echo -e "             ${C}ASTRO CLOUD INSTALLER${N}"
-echo "------------------------------------------------"
-
-FAILED=0
-TOTAL=6
-CURRENT=0
 LOG=$(mktemp)
 trap 'rm -f "$LOG"' EXIT
 
-run() {
+echo -e "${B}"
+cat <<'EOF'
+       █████╗ ███████╗████████╗██████╗  ██████╗
+      ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗
+      ███████║███████╗   ██║   ██████╔╝██║   ██║
+      ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║
+      ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝
+      ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝
+EOF
+echo -e "${N}"
+echo -e "       ${C}PREMIUM VPS BOOTSTRAP${N}"
+echo -e "       ${B}SYSTEM PROVISIONING${N}"
+echo "------------------------------------------------"
+
+TOTAL=5
+CURRENT=0
+FAILED=0
+SKIPPED=0
+
+bar() {
+    local n=$((CURRENT*30/TOTAL))
+    printf "  "
+    for ((i=0;i<30;i++)); do
+        if ((i<n)); then
+            if ((i%2)); then printf "${C}▰"; else printf "${B}▰"; fi
+        else
+            printf "\033[38;5;238m▱"
+        fi
+    done
+    printf "${N} %s/%s\n" "$CURRENT" "$TOTAL"
+}
+
+step() {
     CURRENT=$((CURRENT+1))
-    echo -ne "${B}[$CURRENT/$TOTAL] $1... ${N}"
+    echo
+    bar
+    echo -ne "${C}▸ [$CURRENT/$TOTAL] $1${N} "
 
     shift
-    if "$@" >"$LOG" 2>&1; then
-        echo -e "${G}DONE${N}"
+    "$@" >"$LOG" 2>&1 &
+    pid=$!
+
+    frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧')
+    i=0
+
+    while kill -0 "$pid" 2>/dev/null; do
+        printf "\r${C}▸ [$CURRENT/$TOTAL] ${frames[i]} Working...${N}"
+        i=$(((i+1)%8))
+        sleep 0.12
+    done
+
+    if wait "$pid"; then
+        printf "\r${G}✔ [$CURRENT/$TOTAL] DONE                    ${N}\n"
     else
-        echo -e "${R}FAILED${N}"
-        tail -n 5 "$LOG"
+        printf "\r${R}✘ [$CURRENT/$TOTAL] FAILED                  ${N}\n"
+        tail -n 4 "$LOG"
         FAILED=$((FAILED+1))
     fi
 }
 
-export DEBIAN_FRONTEND=noninteractive
-
-run "Update Ubuntu packages" apt-get update -qq
-
-install_docker() {
-    apt-get install -y docker.io || return 1
-    mkdir -p /etc/docker
-    printf '{\n  "storage-driver": "vfs"\n}\n' > /etc/docker/daemon.json
+skip() {
+    CURRENT=$((CURRENT+1))
+    SKIPPED=$((SKIPPED+1))
+    echo
+    bar
+    echo -e "${Y}↷ [$CURRENT/$TOTAL] $1 - SKIPPED${N}"
 }
 
-run "Install Docker + VFS config" install_docker
-run "Install Fastfetch" apt-get install -y fastfetch
-run "Install cURL" apt-get install -y curl
-run "Install sudo" apt-get install -y sudo
-run "Install Nano" apt-get install -y nano
+export DEBIAN_FRONTEND=noninteractive
 
-echo "------------------------------------------------"
+step "Update package lists" apt-get update -qq
+step "Repair package manager" bash -c 'dpkg --configure -a && apt-get -f install -y'
 
-if [ "$FAILED" -eq 0 ]; then
-    echo -e "${G}ASTRO CLOUD SETUP SUCCESSFUL${N}"
+step "Install system tools" apt-get install -y --no-install-recommends fastfetch curl sudo nano
+
+# Detect restricted containers
+CONTAINER=$(systemd-detect-virt --container 2>/dev/null || true)
+
+if [[ -n "$CONTAINER" ]] || [[ -e /.dockerenv ]] || [[ -e /run/.containerenv ]]; then
+    skip "Docker (restricted container detected)"
 else
-    echo -e "${R}$FAILED TASK(S) FAILED - CHECK OUTPUT ABOVE${N}"
+    MEM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+    if (( MEM < 2097152 )); then
+        skip "Docker (less than 2 GB RAM)"
+    else
+        docker_setup() {
+            apt-get install -y --no-install-recommends docker.io || return 1
+            mkdir -p /etc/docker
+            echo '{"storage-driver":"vfs"}' > /etc/docker/daemon.json
+            if [[ -d /run/systemd/system ]]; then
+                systemctl enable --now docker || return 1
+            fi
+        }
+        step "Install Docker + VFS" docker_setup
+    fi
 fi
 
-echo -e "${C}Thank you for using Astro Cloud!${N}"
+step "Verify installed tools" bash -c 'command -v curl && command -v nano && command -v sudo && command -v fastfetch'
+
+echo
+bar
+echo "------------------------------------------------"
+
+if ((FAILED==0)); then
+    echo -e "${G}✔ ASTRO CLOUD SETUP COMPLETE${N}"
+else
+    echo -e "${R}✘ $FAILED TASK(S) FAILED${N}"
+fi
+
+echo -e "${Y}Skipped: $SKIPPED${N}"
+echo -e "${C}Thank you for choosing Astro Cloud.${N}"
+echo "------------------------------------------------"
