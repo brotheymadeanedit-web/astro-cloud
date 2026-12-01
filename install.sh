@@ -1,128 +1,107 @@
 #!/bin/bash
 
 set -u
+
 [ "$EUID" -eq 0 ] || { echo "Run as root"; exit 1; }
 
-clear
-B='\033[38;5;33m'
-C='\033[38;5;51m'
+export DEBIAN_FRONTEND=noninteractive
+
+B='\033[1m'
+N='\033[0m'
 G='\033[38;5;46m'
 R='\033[38;5;196m'
+C='\033[38;5;51m'
 Y='\033[38;5;220m'
-N='\033[0m'
 
-LOG=$(mktemp)
-trap 'rm -f "$LOG"' EXIT
+clear
 
-echo -e "${B}"
-cat <<'EOF'
-       █████╗ ███████╗████████╗██████╗  ██████╗
-      ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗
-      ███████║███████╗   ██║   ██████╔╝██║   ██║
-      ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║
-      ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝
-      ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝
-EOF
-echo -e "${N}"
-echo -e "       ${C}PREMIUM VPS BOOTSTRAP${N}"
-echo -e "       ${B}SYSTEM PROVISIONING${N}"
+# RGB gradient
+gradient() {
+    local s="$1" n=${#1} t r g b ch
+    for ((i=0;i<n;i++)); do
+        t=$((i*100/(n>1?n-1:1)))
+        if ((t<50)); then
+            r=$((t*35/50))
+            g=$((220-t*121/50))
+            b=$((255-t*20/50))
+        else
+            t=$((t-50))
+            r=$((35+t*133/50))
+            g=$((99-t*14/50))
+            b=$((235+t*12/50))
+        fi
+        ch="${s:i:1}"
+        printf '\033[38;2;%d;%d;%dm%s' "$r" "$g" "$b" "$ch"
+    done
+    printf '\033[0m\n'
+}
+
+gradient "    █████╗ ███████╗████████╗██████╗  ██████╗"
+gradient "   ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗"
+gradient "   ███████║███████╗   ██║   ██████╔╝██║   ██║"
+gradient "   ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║"
+gradient "   ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝"
+gradient "   ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝"
+
+echo
+gradient "           ASTRO CLOUD INSTALLER"
+echo -e "${C}       PREMIUM VPS SYSTEM PROVISIONING${N}"
 echo "------------------------------------------------"
 
-TOTAL=5
-CURRENT=0
 FAILED=0
-SKIPPED=0
-
-bar() {
-    local n=$((CURRENT*30/TOTAL))
-    printf "  "
-    for ((i=0;i<30;i++)); do
-        if ((i<n)); then
-            if ((i%2)); then printf "${C}▰"; else printf "${B}▰"; fi
-        else
-            printf "\033[38;5;238m▱"
-        fi
-    done
-    printf "${N} %s/%s\n" "$CURRENT" "$TOTAL"
-}
+TOTAL=3
+CURRENT=0
 
 step() {
     CURRENT=$((CURRENT+1))
     echo
-    bar
-    echo -ne "${C}▸ [$CURRENT/$TOTAL] $1${N} "
-
+    echo -e "${C}[$CURRENT/$TOTAL] $1${N}"
+    echo -e "${Y}▸ Processing...${N}"
     shift
-    "$@" >"$LOG" 2>&1 &
-    pid=$!
 
-    frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧')
-    i=0
-
-    while kill -0 "$pid" 2>/dev/null; do
-        printf "\r${C}▸ [$CURRENT/$TOTAL] ${frames[i]} Working...${N}"
-        i=$(((i+1)%8))
-        sleep 0.12
-    done
-
-    if wait "$pid"; then
-        printf "\r${G}✔ [$CURRENT/$TOTAL] DONE                    ${N}\n"
+    if "$@"; then
+        echo -e "${G}✔ COMPLETED${N}"
     else
-        printf "\r${R}✘ [$CURRENT/$TOTAL] FAILED                  ${N}\n"
-        tail -n 4 "$LOG"
+        echo -e "${R}✘ FAILED${N}"
         FAILED=$((FAILED+1))
     fi
 }
 
-skip() {
-    CURRENT=$((CURRENT+1))
-    SKIPPED=$((SKIPPED+1))
-    echo
-    bar
-    echo -e "${Y}↷ [$CURRENT/$TOTAL] $1 - SKIPPED${N}"
-}
-
-export DEBIAN_FRONTEND=noninteractive
-
-step "Update package lists" apt-get update -qq
-step "Repair package manager" bash -c 'dpkg --configure -a && apt-get -f install -y'
-
-step "Install system tools" apt-get install -y --no-install-recommends fastfetch curl sudo nano
-
-# Detect restricted containers
-CONTAINER=$(systemd-detect-virt --container 2>/dev/null || true)
-
-if [[ -n "$CONTAINER" ]] || [[ -e /.dockerenv ]] || [[ -e /run/.containerenv ]]; then
-    skip "Docker (restricted container detected)"
+# Detect operating system
+if [ -f /etc/os-release ]; then
+    . /etc/os-release
 else
-    MEM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-    if (( MEM < 2097152 )); then
-        skip "Docker (less than 2 GB RAM)"
-    else
-        docker_setup() {
-            apt-get install -y --no-install-recommends docker.io || return 1
-            mkdir -p /etc/docker
-            echo '{"storage-driver":"vfs"}' > /etc/docker/daemon.json
-            if [[ -d /run/systemd/system ]]; then
-                systemctl enable --now docker || return 1
-            fi
-        }
-        step "Install Docker + VFS" docker_setup
-    fi
+    echo "Cannot detect operating system."
+    exit 1
 fi
 
-step "Verify installed tools" bash -c 'command -v curl && command -v nano && command -v sudo && command -v fastfetch'
+echo -e "${C}Detected: $PRETTY_NAME${N}"
+
+step "Updating package lists" \
+    apt-get -o Acquire::Progress=true update
+
+step "Downloading and installing tools" \
+    apt-get -o APT::Color=1 \
+    -o Dpkg::Progress-Fancy=1 \
+    install -y --no-install-recommends \
+    fastfetch curl sudo nano
+
+step "Verifying installation" bash -c '
+    for app in curl sudo nano fastfetch; do
+        command -v "$app" >/dev/null || exit 1
+    done
+'
 
 echo
-bar
 echo "------------------------------------------------"
 
 if ((FAILED==0)); then
-    echo -e "${G}✔ ASTRO CLOUD SETUP COMPLETE${N}"
+    echo -e "${G}✔ ASTRO CLOUD INSTALLATION SUCCESSFUL${N}"
 else
-    echo -e "${R}✘ $FAILED TASK(S) FAILED${N}"
+    echo -e "${R}✘ $FAILED STEP(S) FAILED${N}"
 fi
 
-echo -e "${Y}Skipped: $SKIPPED${N}"
-echo -e "${C}Thank you for choosing Astro Cloud.${N}"
+echo -e "${C}Thank you for choosing Astro Cloud!${N}"
 echo "------------------------------------------------"
+
+exit "$((FAILED>0))"
