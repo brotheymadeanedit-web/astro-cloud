@@ -1,107 +1,206 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -o pipefail
+set +e
 
-set -u
-
-[ "$EUID" -eq 0 ] || { echo "Run as root"; exit 1; }
+[[ $EUID -eq 0 ]] || { echo "Run as root"; exit 1; }
 
 export DEBIAN_FRONTEND=noninteractive
 
-B='\033[1m'
-N='\033[0m'
-G='\033[38;5;46m'
-R='\033[38;5;196m'
-C='\033[38;5;51m'
-Y='\033[38;5;220m'
+# ASTRO CLOUD COLORS
+RESET='\033[0m'
+DIM='\033[2;37m'
+BOLD='\033[1m'
+GREEN='\033[38;5;46m'
+RED='\033[38;5;196m'
+YELLOW='\033[38;5;220m'
+CYAN='\033[38;5;51m'
 
-clear
+TOTAL=8
+STEP=0
+FAILED=()
+SKIPPED=()
+LOG=$(mktemp)
+trap 'rm -f "$LOG"' EXIT
 
-# RGB gradient
+# RGB gradient renderer
 gradient() {
-    local s="$1" n=${#1} t r g b ch
+    local s="$1" n=${#1} i t r g b
     for ((i=0;i<n;i++)); do
         t=$((i*100/(n>1?n-1:1)))
         if ((t<50)); then
-            r=$((t*35/50))
-            g=$((220-t*121/50))
-            b=$((255-t*20/50))
+            r=0
+            g=$((150+t*105/50))
+            b=255
         else
-            t=$((t-50))
-            r=$((35+t*133/50))
-            g=$((99-t*14/50))
-            b=$((235+t*12/50))
+            r=$(((t-50)*180/50))
+            g=$((255-(t-50)*100/50))
+            b=255
         fi
-        ch="${s:i:1}"
-        printf '\033[38;2;%d;%d;%dm%s' "$r" "$g" "$b" "$ch"
+        printf '\033[38;2;%d;%d;%dm%s' "$r" "$g" "$b" "${s:i:1}"
     done
-    printf '\033[0m\n'
+    printf '%s\n' "$RESET"
 }
 
-gradient "    █████╗ ███████╗████████╗██████╗  ██████╗"
-gradient "   ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗"
-gradient "   ███████║███████╗   ██║   ██████╔╝██║   ██║"
-gradient "   ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║"
-gradient "   ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝"
-gradient "   ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝"
-
-echo
-gradient "           ASTRO CLOUD INSTALLER"
-echo -e "${C}       PREMIUM VPS SYSTEM PROVISIONING${N}"
-echo "------------------------------------------------"
-
-FAILED=0
-TOTAL=3
-CURRENT=0
-
-step() {
-    CURRENT=$((CURRENT+1))
+banner() {
+    clear
     echo
-    echo -e "${C}[$CURRENT/$TOTAL] $1${N}"
-    echo -e "${Y}▸ Processing...${N}"
-    shift
+    gradient '     █████╗ ███████╗████████╗██████╗  ██████╗'
+    gradient '    ██╔══██╗██╔════╝╚══██╔══╝██╔══██╗██╔═══██╗'
+    gradient '    ███████║███████╗   ██║   ██████╔╝██║   ██║'
+    gradient '    ██╔══██║╚════██║   ██║   ██╔══██╗██║   ██║'
+    gradient '    ██║  ██║███████║   ██║   ██║  ██║╚██████╔╝'
+    gradient '    ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝'
+    echo
+    gradient '          ASTRO CLOUD'
+    echo -e "       ${CYAN}PREMIUM VPS BOOTSTRAP${RESET}"
+    echo -e "${DIM}  ─────────────────────────────────────────${RESET}"
+}
 
-    if "$@"; then
-        echo -e "${G}✔ COMPLETED${N}"
+# Gradient progress bar
+draw_bar() {
+    local done=$1 pos=$2 width=32 filled=$((done*32/TOTAL))
+    local i r g b
+
+    printf '\r\033[2K  '
+
+    for ((i=0;i<width;i++)); do
+        if ((i<filled)); then
+            t=100
+        elif ((i>=filled+pos && i<filled+pos+4)); then
+            t=$(((i-filled-pos)*25))
+        else
+            t=0
+        fi
+
+        r=$((t*120/100))
+        g=$((100+t*155/100))
+        b=255
+
+        if ((i<filled || (i>=filled+pos && i<filled+pos+4))); then
+            printf '\033[38;2;%d;%d;%dm█' "$r" "$g" "$b"
+        else
+            printf '\033[38;5;238m░'
+        fi
+    done
+
+    printf "${RESET} %d/%d" "$done" "$TOTAL"
+}
+
+# Run one step silently
+run_step() {
+    local name="$1" fn="$2" mode="${3:-normal}"
+    local rc=0 pos=0
+
+    STEP=$((STEP+1))
+
+    echo
+    echo -e "${CYAN}▸ [$STEP/$TOTAL] ${BOLD}$name${RESET}"
+
+    "$fn" >"$LOG" 2>&1 &
+    local pid=$!
+
+    while kill -0 "$pid" 2>/dev/null; do
+        draw_bar "$((STEP-1))" "$pos"
+        pos=$(( (pos+1)%26 ))
+        sleep 0.09
+    done
+
+    wait "$pid" || rc=$?
+
+    if ((rc==0)); then
+        draw_bar "$STEP" 0
+        echo -e "\n  ${GREEN}✔ DONE${RESET}"
+    elif ((rc==2)); then
+        draw_bar "$STEP" 0
+        echo -e "\n  ${YELLOW}↷ SKIPPED${RESET}"
+        SKIPPED+=("$name")
+    elif [[ "$mode" == "tolerant" ]]; then
+        draw_bar "$STEP" 0
+        echo -e "\n  ${YELLOW}↷ SKIPPED (optional)${RESET}"
+        SKIPPED+=("$name")
     else
-        echo -e "${R}✘ FAILED${N}"
-        FAILED=$((FAILED+1))
+        echo -e "\n  ${RED}✘ FAILED${RESET}"
+        FAILED+=("$name")
     fi
 }
 
-# Detect operating system
-if [ -f /etc/os-release ]; then
-    . /etc/os-release
-else
-    echo "Cannot detect operating system."
-    exit 1
-fi
+# STEP 1: Configure system users
+step_sysusers() {
+    command -v systemd-sysusers >/dev/null || return 2
+    [[ -f /usr/lib/sysusers.d/polkit.conf ]] || return 2
+    systemd-sysusers /usr/lib/sysusers.d/polkit.conf
+}
 
-echo -e "${C}Detected: $PRETTY_NAME${N}"
+# STEP 2: Verify polkit
+step_polkit() {
+    getent group polkitd >/dev/null
+}
 
-step "Updating package lists" \
-    apt-get -o Acquire::Progress=true update
+# STEP 3: Repair packages + Neofetch
+step_repair() {
+    dpkg --configure -a || return 1
+    apt-get -f install -y || return 1
+    apt-get install -y neofetch || apt-get install -y fastfetch
+}
 
-step "Downloading and installing tools" \
-    apt-get -o APT::Color=1 \
-    -o Dpkg::Progress-Fancy=1 \
-    install -y --no-install-recommends \
-    fastfetch curl sudo nano
+# STEP 4: Docker + VFS
+step_docker() {
+    local virt mem
 
-step "Verifying installation" bash -c '
-    for app in curl sudo nano fastfetch; do
-        command -v "$app" >/dev/null || exit 1
-    done
-'
+    virt=$(systemd-detect-virt --container 2>/dev/null || true)
+    mem=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+
+    [[ -n "$virt" || -e /.dockerenv || -e /run/.containerenv ]] && return 2
+    ((mem < 2097152)) && return 2
+
+    apt-get update -qq || return 1
+    apt-get install -y --no-install-recommends docker.io || return 1
+
+    mkdir -p /etc/docker
+    printf '{"storage-driver":"vfs"}\n' > /etc/docker/daemon.json
+
+    if [[ -d /run/systemd/system ]]; then
+        systemctl enable docker || return 1
+        systemctl start docker || return 1
+    fi
+}
+
+# STEP 5-8: Basic tools
+step_fastfetch() { apt-get install -y fastfetch; }
+step_curl()      { apt-get install -y curl; }
+step_sudo()      { apt-get install -y sudo; }
+step_nano()      { apt-get install -y nano; }
+
+# MAIN
+banner
+
+run_step "Configure system users" step_sysusers tolerant
+run_step "Verify polkit group" step_polkit tolerant
+run_step "Repair packages + Neofetch" step_repair
+run_step "Install Docker + VFS" step_docker
+run_step "Install Fastfetch" step_fastfetch
+run_step "Install cURL" step_curl
+run_step "Install sudo" step_sudo
+run_step "Install Nano" step_nano
 
 echo
-echo "------------------------------------------------"
+draw_bar "$TOTAL" 0
+echo
+echo -e "${DIM}  ─────────────────────────────────────────${RESET}"
 
-if ((FAILED==0)); then
-    echo -e "${G}✔ ASTRO CLOUD INSTALLATION SUCCESSFUL${N}"
+if ((${#FAILED[@]}==0)); then
+    echo -e "${GREEN}${BOLD}  ✔ ASTRO CLOUD SETUP COMPLETED${RESET}"
 else
-    echo -e "${R}✘ $FAILED STEP(S) FAILED${N}"
+    echo -e "${RED}${BOLD}  ✘ ${#FAILED[@]} STEP(S) FAILED${RESET}"
+    for item in "${FAILED[@]}"; do
+        echo -e "${RED}  • $item${RESET}"
+    done
 fi
 
-echo -e "${C}Thank you for choosing Astro Cloud!${N}"
-echo "------------------------------------------------"
+if ((${#SKIPPED[@]}>0)); then
+    echo -e "${YELLOW}  Skipped: ${#SKIPPED[@]} optional/restricted steps${RESET}"
+fi
 
-exit "$((FAILED>0))"
+echo -e "${CYAN}  Thank you for choosing Astro Cloud!${RESET}"
+echo
+exit "$(( ${#FAILED[@]} > 0 ))"
